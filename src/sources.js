@@ -1,64 +1,50 @@
 'use strict';
 
-const U = require('./util');
+const RADAR_URL = 'https://codex-reset.com/zh/';
 
-const UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+function plainText(html) {
+  const named = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' };
+  return html.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '')
+    .replace(/&(amp|quot|apos|lt|gt|nbsp|#\d+|#x[\da-fA-F]+);/g, (entity, code) => {
+      if (named[code]) return named[code];
+      const n = code.startsWith('#x') ? parseInt(code.slice(2), 16) : Number(code.slice(1));
+      return n <= 0x10ffff ? String.fromCodePoint(n) : entity;
+    })
+    .replace(/\s+/g, ' ').trim();
+}
 
-const TRACKER_BASE = 'https://codex-reset.com';
+// Read the visible chip on each radar card. The raw feed's kind can differ
+// from the displayed label, and the historical timeline has its own tags.
+function parseRadar(html) {
+  const list = html.match(/<ul\b[^>]*\bid=["']feed-list["'][^>]*>([\s\S]*?)<\/ul>/i);
+  const cards = list?.[1].match(/<li\b[^>]*>[\s\S]*?<\/li>/gi);
+  if (!cards?.length) throw new Error('未找到雷达帖子列表，请检查站点页面结构');
 
-async function fetchJSON(url, timeout) {
-  const response = await fetch(url, {
-    headers: { 'User-Agent': UA, Accept: 'application/json' },
-    signal: AbortSignal.timeout(timeout),
+  const marked = new Map();
+  for (const card of cards) {
+    const chip = card.match(/<span\b[^>]*class=["']chip(?:\s[^"']*)?["'][^>]*>([\s\S]*?)<\/span>/i);
+    if (!chip) throw new Error('无法读取雷达帖子的标签');
+    if (plainText(chip[1]) !== '重置') continue;
+
+    // Reply cards can also link to the post being replied to.
+    const anchor = card.match(/<a\b[^>]*class=["'][^"']*\bfeed-time\b[^"']*["'][^>]*>/i)?.[0];
+    const id = anchor?.match(/href=["'][^"']*\/status\/(\d+)(?:[/?#][^"']*)?["']/i)?.[1];
+    const visible = card.match(/<p\b[^>]*class=["']feed-text["'][^>]*>([\s\S]*?)<\/p>/i);
+    const text = plainText(visible?.[1] || '');
+    if (!id || !text) throw new Error('重置帖缺少正文或帖子标识');
+    marked.set(id, { id, text });
+  }
+  console.log('雷达帖子', cards.length, '条，标注“重置”', marked.size, '条');
+  return [...marked.values()];
+}
+
+async function fetchResetPosts() {
+  const response = await fetch(RADAR_URL, {
+    headers: { Accept: 'text/html', 'Accept-Language': 'zh-CN' },
+    signal: AbortSignal.timeout(20000),
   });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
-  return response.json();
+  if (!response.ok) throw new Error('雷达页面 HTTP ' + response.status);
+  return parseRadar(await response.text());
 }
 
-async function fetchTrackerFeed() {
-  return fetchJSON(`${TRACKER_BASE}/api/feed`, 15000);
-}
-
-async function fetchTrackerTimeline() {
-  return fetchJSON(`${TRACKER_BASE}/api/timeline`, 20000);
-}
-
-function trackerTweetsToPosts(feed) {
-  const tweets = Array.isArray(feed && feed.tweets) ? feed.tweets : [];
-  const tiboTweets = tweets.filter(t => {
-    if (!t?.id || !Number.isFinite(Date.parse(t.at))) return false;
-    return !t.url || /^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/thsottiaux\/status\//i.test(t.url);
-  });
-  return tiboTweets.map((t) => ({
-    id: `x-${t.id}`,
-    channel: 'x',
-    sourceName: 'X · @thsottiaux',
-    author: '',
-    title: '',
-    text: U.cleanText(t.text, 600),
-    url: t.url || `https://x.com/thsottiaux/status/${t.id}`,
-    publishedAt: new Date(t.at).toISOString(),
-    hints: { kind: t.kind, lane: t.tibo_lane, tweetId: t.id },
-  }));
-}
-
-function trackerTimelineToEvents(tl) {
-  const events = Array.isArray(tl && tl.events) ? tl.events : [];
-  return events
-    .filter((e) => e && e.id && Number.isFinite(Date.parse(e.announced_at || e.date)) && (e.type === 'reset' || e.type === 'credits'))
-    .map((e) => ({
-      id: `x-${e.id}`,
-      tweetId: e.id,
-      type: e.type === 'credits' ? 'credits' : 'reset',
-      announcedAt: new Date(e.announced_at || e.date).toISOString(),
-      summary: U.cleanText(e.summary || '', 600),
-      url: e.url || `https://x.com/thsottiaux/status/${e.id}`,
-      trackerState: e.announcement_state === 'announced' ? 'announced' : 'none',
-      preview: !!e.preview,
-    }));
-}
-
-module.exports = {
-  fetchTrackerFeed, fetchTrackerTimeline, trackerTweetsToPosts, trackerTimelineToEvents,
-};
+module.exports = { fetchResetPosts, RADAR_URL };

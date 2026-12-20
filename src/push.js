@@ -1,6 +1,5 @@
 'use strict';
 
-const U = require('./util');
 const { renderPushHtml } = require('./push-template');
 
 function cutBytes(str, maxBytes) {
@@ -10,108 +9,21 @@ function cutBytes(str, maxBytes) {
   return s + '…';
 }
 
-function cleanInline(s) {
-  return String(s || '')
-    .replace(/\s+/g, ' ')
-    .replace(/[<>]/g, '')
-    .trim();
-}
-
-function pct(p) {
-  return Math.round((Number(p) || 0) * 100) + '%';
-}
-
-const TITLES = {
-  landed: 'Codex 额度重置信号',
-  announced: 'Codex 重置预告',
-  grant: 'Codex 重置卡 / 额外额度',
-  policy: 'Codex 额度规则变化',
-  incident: 'Codex 服务状态',
-  rumor: 'Codex 重置相关爆料',
-  noise: 'Codex 重置雷达信号',
-};
-
-function buildPostMessage(post, forecast) {
-  const a = post.analysis || {};
-  const lines = [];
-  lines.push(`## ${TITLES[a.category] || TITLES.noise}`);
-  const src = cleanInline(post.sourceName + (post.author && post.author !== post.sourceName ? ' · ' + post.author : ''));
-  lines.push(`> **来源**：${src}`);
-  lines.push(`> **时间**：${U.fmtBJ(post.publishedAt, 'full')}（北京时间）`);
-  const body = cleanInline(post.text || post.title);
-  if (body) lines.push(`> **原文**：${U.truncate(body, 170)}`);
-  lines.push('');
-
-  if (a.by === 'llm' && a.llm) {
-    const l = a.llm;
-    if (l.summary) lines.push(`**AI 研判**：${cleanInline(l.summary)}`);
-    lines.push(`**重置概率**：未来 24h ${l.p24}% · 48h ${l.p48}%（AI 评估）`);
-    if (l.aiWindow) lines.push(`**预计窗口**：${cleanInline(l.aiWindow)}`);
-    if (l.reasoning) lines.push(`> 依据：${cleanInline(l.reasoning)}`);
-  } else if (a.window && a.window.label) {
-    lines.push(`**预计窗口**：${a.window.label}`);
+function buildPostMessage(title, posts) {
+  const lines = ['## ' + title, '> **来源**：codex-reset.com · 重置雷达'];
+  for (const post of posts) {
+    const prefix = posts.length === 1 ? '> **帖子**：' : '- ';
+    lines.push(prefix + cutBytes(post.text, 15000 / posts.length));
   }
-
-  if (a.category === 'landed' && forecast) {
-    lines.push('');
-    lines.push(
-      `**下次重置预测**：24h ${pct(forecast.p24)} · 48h ${pct(forecast.p48)}` +
-        (forecast.peak ? ` · 高概率时段 ${forecast.peak.label}` : '')
-    );
-  }
-  if (post.url) lines.push(`\n[查看原文](${post.url})`);
-  return cutBytes(lines.join('\n'), 3900);
-}
-
-function buildDigestMessage({ forecast, recentPosts, activeAnnouncement, now }) {
-  const lines = [];
-  lines.push('## Codex 重置雷达 · 每日简报');
-  lines.push(`> **生成时间**：${U.fmtBJ(now, 'full')}（北京时间）`);
-
-  if (forecast.lastResetAt) {
-    const elapsed = now - new Date(forecast.lastResetAt).getTime();
-    lines.push(`> **上次重置**：${U.fmtBJ(forecast.lastResetAt, 'datetime')}（北京时间）· 距今 ${U.humanDuration(elapsed)}`);
-  } else {
-    lines.push('> **上次重置**：暂无记录');
-  }
-  lines.push(
-    `> **节奏**：近 30 天 ${forecast.count30} 次 · 平均间隔 ${forecast.avg30 != null ? forecast.avg30 + ' 天' : '--'} · ${forecast.rhythmLabel}`
-  );
-  lines.push('');
-  lines.push(`**未来重置概率**：24h ${pct(forecast.p24)} · 48h ${pct(forecast.p48)}`);
-  if (forecast.peak) lines.push(`**高概率时段**：${forecast.peak.label}（北京时间）`);
-  if (forecast.expectedNextAt) {
-    lines.push(`**按节奏推算**：下一次约 ${U.fmtBJ(forecast.expectedNextAt, 'datetime')}（北京时间）`);
-  }
-  if (forecast.boostNote) lines.push(`**提示**：${cleanInline(forecast.boostNote)}`);
-  if (activeAnnouncement && activeAnnouncement.summary) {
-    lines.push('');
-    lines.push(`**官方预告**：${U.truncate(cleanInline(activeAnnouncement.summary), 120)}`);
-    if (activeAnnouncement.window && activeAnnouncement.window.label) {
-      lines.push(`**预计窗口**：${activeAnnouncement.window.label}`);
-    }
-  }
-  lines.push('');
-  const items = (recentPosts || []).slice(0, 3);
-  if (items.length) {
-    lines.push(`**近 24 小时信号（${recentPosts.length} 条）**`);
-    for (const p of items) {
-      const tag = (p.analysis && p.analysis.short) || '动态';
-      lines.push(`- [${tag}] ${U.truncate(cleanInline(p.title || p.text), 42)}（${cleanInline(p.sourceName)}）`);
-    }
-  } else {
-    lines.push('**近 24 小时**：暂无新的重置信号');
-  }
-  return cutBytes(lines.join('\n'), 3900);
+  return lines.join('\n');
 }
 
 function buildTestMessage(now) {
+  const time = new Date(now).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
   return [
     '## Codex 重置雷达 · 推送测试',
-    '> 如果你在微信收到这条消息，说明推送通道已经配置成功。',
-    `> **时间**：${U.fmtBJ(now, 'full')}（北京时间）`,
-    '',
-    '之后一旦监控到 Codex 额度重置、官方预告，或 AI 研判重置概率超过阈值，就会第一时间推送到这里。',
+    '> **时间**：' + time + '（北京时间）',
+    '雷达页面出现新标注“重置”的帖子时，你会收到页面正文和雷达链接。',
   ].join('\n');
 }
 
@@ -292,8 +204,6 @@ async function sendPushPlus(title, content, link) {
 
 module.exports = {
   send,
-  ready: available.length > 0,
   buildPostMessage,
-  buildDigestMessage,
   buildTestMessage,
 };
