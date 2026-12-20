@@ -2,8 +2,9 @@ name: Codex 重置雷达
 
 on:
   schedule:
+    # 临时 5 分钟验证定时注册，确认后恢复 7 */2 * * *
     # 每 2 小时一次：UTC :07 即北京时间偶数整点第 07 分（00:07、02:07 … 22:07）
-    - cron: '7 */2 * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
       test_push:
