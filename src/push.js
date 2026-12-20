@@ -1,6 +1,7 @@
 'use strict';
 
 const U = require('./util');
+const { renderPushHtml } = require('./push-template');
 
 function cutBytes(str, maxBytes) {
   if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
@@ -262,12 +263,20 @@ async function send(title, content, link, mode = 'auto') {
   throw new Error(single ? mode + ' 单通道测试失败' : '所有尝试的推送通道均失败');
 }
 
-async function sendPushPlus(title, content) {
+async function sendPushPlus(title, content, link) {
+  let payload = { template: 'markdown', content: cutBytes(content, 18000) };
+  try {
+    const html = renderPushHtml({ title, content, link });
+    if (Buffer.byteLength(html) <= 18000) payload = { template: 'html', content: html };
+    else console.warn('推送模板超出长度限制，改用 markdown 发送');
+  } catch (error) {
+    console.warn('推送模板渲染失败，改用 markdown 发送', error.message);
+  }
   const res = await fetch('https://www.pushplus.plus/send', {
     method: 'POST',
     redirect: 'error',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: pushPlusToken, title, content: cutBytes(content, 18000), template: 'markdown' }),
+    body: JSON.stringify({ token: pushPlusToken, title, ...payload }),
     signal: AbortSignal.timeout(12000),
   });
   const raw = await res.text();

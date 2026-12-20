@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const sources = require('./src/sources');
-const { classify, isRelevant, normText, CATEGORY_META } = require('./src/analyze');
+const { classify, CATEGORY_META } = require('./src/analyze');
 const { computeForecast } = require('./src/predict');
 const { analyzeBatch } = require('./src/llm');
 const push = require('./src/push');
@@ -14,11 +14,13 @@ const file = path.resolve('data/state.json');
 const threshold = time.clamp(Number(process.env.LLM_THRESHOLD) || 60, 1, 99);
 
 function loadState() {
-  if (!fs.existsSync(file)) return { posts: {}, events: {}, lastSent: {} };
+  if (!fs.existsSync(file)) return { posts: {}, events: {} };
   const state = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!state.startedAt || !state.posts || !state.events || !state.lastSent) {
+  if (!state.startedAt || !state.posts || !state.events) {
     throw new Error('状态文件格式错误，请检查 radar-state 分支');
   }
+  // Older versions tracked cross-source suppression for media reposts.
+  delete state.lastSent;
   return state;
 }
 
@@ -42,9 +44,6 @@ async function collect() {
       if (!events.length) throw new Error('时间线为空或格式已变更');
       return events.filter(e => !e.preview);
     },
-    bing: async () => sources.newsItemsToPosts(await sources.fetchBingNews(), 'media', 'n'),
-    google: async () => sources.newsItemsToPosts(await sources.fetchGoogleNews(), 'media', 'g'),
-    wechat: async () => sources.newsItemsToPosts(await sources.fetchWechatWeb(), 'wechat', 'w'),
   };
   const results = {};
   await Promise.all(Object.entries(tasks).map(async ([name, fetchItems]) => {
@@ -60,16 +59,10 @@ async function collect() {
 
 function ingest(state, data, now) {
   const fresh = [];
-  const titleKey = p => normText(p.title || '').replace(/[^\w\u4e00-\u9fa5]/g, '');
-  const titles = new Set(Object.values(state.posts).map(titleKey).filter(Boolean));
-
   function add(post, analysis) {
     const age = now - Date.parse(post.publishedAt);
     if (!Number.isFinite(age) || age > 48 * HOUR || age < -5 * 60000) return;
     if (state.posts[post.id]) return;
-    const key = titleKey(post);
-    if (key && titles.has(key)) return;
-    if (key) titles.add(key);
     const item = { ...post, analysis };
     state.posts[post.id] = item;
     if (state.startedAt && Date.parse(post.publishedAt) >= state.startedAt) fresh.push(item);
@@ -98,12 +91,6 @@ function ingest(state, data, now) {
       id: e.id, channel: 'x', sourceName: 'codex-reset.com 时间线',
       text: e.summary, url: e.url, publishedAt: e.announcedAt,
     }, classify(e.summary, { ...e, publishedAt: e.announcedAt }));
-  }
-  const media = [...(data.bing || []), ...(data.google || []), ...(data.wechat || [])];
-  for (const post of media) {
-    if (!isRelevant(post.text)) continue;
-    const analysis = classify(post.text, { publishedAt: post.publishedAt });
-    if (analysis.category !== 'noise') add(post, analysis);
   }
   return fresh;
 }
@@ -151,32 +138,24 @@ async function analyzeNew(posts, forecast, now) {
   }
 }
 
-function shouldNotify({ channel, analysis }) {
+function shouldNotify({ analysis }) {
   const { category, llm } = analysis;
   if (['incident', 'policy'].includes(category)) return false;
   return ['landed', 'announced', 'grant'].includes(category)
-    || (category === 'rumor' && channel !== 'x')
     || (llm?.isSignal && llm.p24 >= threshold);
 }
 
 async function notify(state, forecast, now) {
   const posts = Object.values(state.posts);
   const pending = posts.filter(p => p.pending)
-    .sort((a, b) => Number(b.channel === 'x') - Number(a.channel === 'x')
-      || b.analysis.score - a.analysis.score);
+    .sort((a, b) => b.analysis.score - a.analysis.score);
   let sent = 0;
   for (const post of pending) {
-    const category = post.analysis.category;
-    if (post.channel !== 'x' && now - state.lastSent[category] < 8 * HOUR) {
-      delete post.pending;
-      continue;
-    }
     if (sent >= 6) break;
     const content = push.buildPostMessage(post, forecast);
     const title = content.split('\n')[0].replace(/^##\s*/, '');
     await push.send(title, content, post.url);
     delete post.pending;
-    if (post.channel === 'x') state.lastSent[category] = now;
     sent++;
     saveState(state);
   }
@@ -205,12 +184,12 @@ async function main() {
   const firstRun = !state.startedAt;
   const now = Date.now();
   const data = await collect();
-  const trackerDown = !data.feed && !data.timeline?.length;
-  if (trackerDown && (firstRun || ![data.bing, data.google, data.wechat].some(items => items?.length))) {
-    throw new Error('主数据源不可用，无法初始化或获取有效更新，保留原状态');
+  if (!data.feed?.length && !data.timeline?.length) {
+    throw new Error('雷达时间线和 Tibo 动态均不可用，保留原状态');
   }
   for (const [id, post] of Object.entries(state.posts)) {
-    if (now - Date.parse(post.publishedAt) > 48 * HOUR) delete state.posts[id];
+    // The timeline and Tibo feed share the same x- IDs. Drop legacy news queues before sending.
+    if (post.channel !== 'x' || now - Date.parse(post.publishedAt) > 48 * HOUR) delete state.posts[id];
   }
   const fresh = ingest(state, data, now);
   const forecast = forecastFor(state, now);
@@ -231,7 +210,6 @@ async function main() {
     await notify(state, forecast, now);
     saveState(state);
   }
-  if (trackerDown) throw new Error('两个主接口均不可用，本轮仅处理了媒体来源');
 }
 
 main().catch(error => {

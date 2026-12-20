@@ -1,7 +1,5 @@
 'use strict';
 
-const crypto = require('crypto');
-
 const BJ_OFFSET = 8 * 3600 * 1000;
 
 /** Parts of a date in Beijing time (UTC+8). */
@@ -61,10 +59,6 @@ function humanDuration(ms) {
   if (d > 0) return `${d} 天 ${h} 小时`;
   if (h > 0) return `${h} 小时 ${mi} 分`;
   return `${mi} 分钟`;
-}
-
-function sha1(str) {
-  return crypto.createHash('sha1').update(String(str)).digest('hex').slice(0, 14);
 }
 
 function stripTags(html) {
@@ -162,7 +156,6 @@ module.exports = {
   bjMinutes,
   fmtBJ,
   humanDuration,
-  sha1,
   stripTags,
   decodeEntities,
   cleanText,

@@ -413,14 +413,4 @@ function extractWindow(text, publishedAt) {
   return null;
 }
 
-/** Whether a media/news item is about Codex quota resets at all. */
-function isRelevant(text) {
-  const t = normText(text);
-  const aboutCodex = /codex|chatgpt\s*work|tibo|thsottiaux/.test(t);
-  if (!aboutCodex) return false;
-  if (/reset|重置/.test(t)) return true;
-  // Quota-rule news without the word "reset" only counts when it clearly talks about limit changes.
-  return !!(firstMatch(RE.policy, t) || /共用|共享|quota|rate limit|usage limit|限流/.test(t));
-}
-
-module.exports = { CATEGORY_META, classify, extractWindow, isRelevant, normText, toSimplified, RE };
+module.exports = { CATEGORY_META, classify, extractWindow, normText, toSimplified, RE };
