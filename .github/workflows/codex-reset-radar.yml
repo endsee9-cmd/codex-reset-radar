@@ -1,0 +1,93 @@
+name: Codex 重置雷达
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_push:
+        description: 仅发送一条微信测试消息
+        type: boolean
+        default: false
+      test_mode:
+        description: 仅勾选测试时生效（auto 正常顺序，failover 模拟首选失败）
+        type: choice
+        default: auto
+        options:
+          - auto
+          - wechat
+          - pushplus
+          - failover
+
+permissions:
+  contents: write
+
+concurrency:
+  group: codex-reset-radar
+  cancel-in-progress: false
+
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: 测试微信推送与自动切换
+        if: inputs.test_push
+        env:
+          PUSH_TEST_MODE: ${{ inputs.test_mode }}
+          PUSH_PRIMARY: ${{ vars.PUSH_PRIMARY }}
+          WECHAT_APP_ID: ${{ secrets.WECHAT_APP_ID }}
+          WECHAT_APP_SECRET: ${{ secrets.WECHAT_APP_SECRET }}
+          WECHAT_OPEN_ID: ${{ secrets.WECHAT_OPEN_ID }}
+          WECHAT_TEMPLATE_ID: ${{ secrets.WECHAT_TEMPLATE_ID }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+        run: node check.js --test-push
+
+      - name: 读取独立状态分支
+        if: ${{ !inputs.test_push }}
+        run: |
+          remote_ref=$(git ls-remote --heads origin refs/heads/radar-state)
+          if [[ -n "$remote_ref" ]]; then
+            git fetch --depth=1 origin refs/heads/radar-state
+            git worktree add -b radar-state data FETCH_HEAD
+            test -s data/state.json
+          else
+            git worktree add --orphan -b radar-state data
+          fi
+
+      - name: 检查重置消息
+        id: check
+        if: ${{ !inputs.test_push }}
+        env:
+          PUSH_PRIMARY: ${{ vars.PUSH_PRIMARY }}
+          WECHAT_APP_ID: ${{ secrets.WECHAT_APP_ID }}
+          WECHAT_APP_SECRET: ${{ secrets.WECHAT_APP_SECRET }}
+          WECHAT_OPEN_ID: ${{ secrets.WECHAT_OPEN_ID }}
+          WECHAT_TEMPLATE_ID: ${{ secrets.WECHAT_TEMPLATE_ID }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_ENABLED: ${{ vars.LLM_ENABLED }}
+          LLM_THRESHOLD: ${{ vars.LLM_THRESHOLD }}
+        run: node check.js
+
+      - name: 保存去重记录和待重试消息
+        if: ${{ !cancelled() && (steps.check.outcome == 'success' || steps.check.outcome == 'failure') }}
+        run: |
+          if [[ ! -s data/state.json ]]; then exit 0; fi
+          git -C data add -- state.json
+          if git -C data diff --cached --quiet; then exit 0; fi
+          git -C data -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update radar state [skip ci]"
+          git push origin refs/heads/radar-state:refs/heads/radar-state
