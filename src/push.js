@@ -170,9 +170,10 @@ async function getTemplateFields(token) {
         encodeURIComponent(token)
     );
     const tpl = (res?.template_list || []).find(t => t.template_id === wechat.templateId);
-    const fields = [...String(tpl?.content || '').matchAll(/\{\{\s*([\w.]+?)\s*(?:\.DATA)?\s*\}\}/g)]
+    if (!tpl) throw new Error('模板列表中没有该模板');
+    const fields = [...String(tpl.content || '').matchAll(/\{\{\s*([\w.]+?)\s*(?:\.DATA)?\s*\}\}/g)]
       .map(m => m[1]);
-    if (!fields.length) throw new Error('未找到模板字段');
+    // 模板正文没有任何占位符时按静态模板发送（data 传空对象）
     templateFields = [...new Set(fields)];
   } catch (error) {
     console.warn('读取模板字段失败，按 message 模板发送', error.message);
@@ -183,6 +184,7 @@ async function getTemplateFields(token) {
 
 function buildTemplateData(fields, title, text) {
   const body = cutBytes(text || title, 1800);
+  if (!fields.length) return {};
   if (fields.includes('message')) return { message: { value: body } };
   const bj = new Date(Date.now() + 8 * 3600_000);
   const pad = n => String(n).padStart(2, '0');
